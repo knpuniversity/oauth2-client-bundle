@@ -11,6 +11,8 @@
 namespace KnpU\OAuth2ClientBundle\tests\Client;
 
 use KnpU\OAuth2ClientBundle\Client\OAuth2PKCEClient;
+use KnpU\OAuth2ClientBundle\Exception\InvalidStateException;
+use KnpU\OAuth2ClientBundle\Exception\MissingAuthorizationCodeException;
 use League\OAuth2\Client\Provider\AbstractProvider;
 use League\OAuth2\Client\Provider\ResourceOwnerInterface;
 use League\OAuth2\Client\Token\AccessToken;
@@ -115,5 +117,70 @@ class OAuth2PKCEClientTest extends TestCase
         // assert the code_verifier parameter is passed and returned back by the hijacked provider
         $accessToken = $client->getAccessToken();
         $this->assertArrayHasKey('code_verifier', $accessToken->getValues());
+    }
+
+    public function testGetAccessTokenRemovesCodeVerifier()
+    {
+        $client = new OAuth2PKCEClient(
+            $this->provider,
+            $this->requestStack
+        );
+        $client->setAsStateless();
+
+        $client->redirect();
+        $this->request->query->set('code', 'DUMMY_CODE');
+        $client->getAccessToken();
+
+        // the code verifier is used only once
+        $this->assertFalse($this->session->has(OAuth2PKCEClient::VERIFIER_KEY));
+        $this->expectException(\LogicException::class);
+        $client->getAccessToken();
+    }
+
+    public function testInvalidStateKeepsCodeVerifier()
+    {
+        $client = new OAuth2PKCEClient(
+            $this->provider,
+            $this->requestStack
+        );
+
+        $queries = [];
+        parse_str(parse_url($client->redirect()->getTargetUrl(), PHP_URL_QUERY), $queries);
+        $verifier = $this->session->get(OAuth2PKCEClient::VERIFIER_KEY);
+
+        // e.g. a stale callback from another browser tab
+        $this->request->query->set('state', 'STALE_STATE');
+        $this->request->query->set('code', 'STALE_CODE');
+        try {
+            $client->getAccessToken();
+            $this->fail('InvalidStateException expected');
+        } catch (InvalidStateException) {
+        }
+
+        // the valid callback still completes the authorization flow
+        $this->request->query->set('state', $queries['state']);
+        $this->request->query->set('code', 'DUMMY_CODE');
+        $accessToken = $client->getAccessToken();
+        $this->assertSame($verifier, $accessToken->getValues()['code_verifier'] ?? null);
+    }
+
+    public function testMissingAuthorizationCodeKeepsCodeVerifier()
+    {
+        $client = new OAuth2PKCEClient(
+            $this->provider,
+            $this->requestStack
+        );
+        $client->setAsStateless();
+
+        $client->redirect();
+        $verifier = $this->session->get(OAuth2PKCEClient::VERIFIER_KEY);
+
+        try {
+            $client->getAccessToken();
+            $this->fail('MissingAuthorizationCodeException expected');
+        } catch (MissingAuthorizationCodeException) {
+        }
+
+        $this->assertSame($verifier, $this->session->get(OAuth2PKCEClient::VERIFIER_KEY));
     }
 }
