@@ -47,6 +47,10 @@ class OAuth2PKCEClient extends OAuth2Client
      * Enhance the token exchange calls by OAuth2Client::getAccessToken() with
      * PKCE code verifier parameter.
      *
+     * The code verifier is removed from the session only after the token is fetched:
+     * a rejected callback (invalid state, missing code) must not break the
+     * authorization flow that is still in progress.
+     *
      * @see OAuth2Client::getAccessToken()
      *
      * @return AccessToken|AccessTokenInterface
@@ -62,9 +66,10 @@ class OAuth2PKCEClient extends OAuth2Client
         }
 
         $pkce = ['code_verifier' => $session->get(static::VERIFIER_KEY)];
+        $accessToken = parent::getAccessToken($options + $pkce);
         $session->remove(static::VERIFIER_KEY);
 
-        return parent::getAccessToken($options + $pkce);
+        return $accessToken;
     }
 
     /**
