@@ -14,6 +14,7 @@ use KnpU\OAuth2ClientBundle\Client\OAuth2PKCEClient;
 use KnpU\OAuth2ClientBundle\Exception\InvalidStateException;
 use KnpU\OAuth2ClientBundle\Exception\MissingAuthorizationCodeException;
 use League\OAuth2\Client\Provider\AbstractProvider;
+use League\OAuth2\Client\Provider\Exception\IdentityProviderException;
 use League\OAuth2\Client\Provider\ResourceOwnerInterface;
 use League\OAuth2\Client\Token\AccessToken;
 use PHPUnit\Framework\TestCase;
@@ -73,6 +74,11 @@ class OAuth2PKCEClientTest extends TestCase
 
             public function getAccessToken($grant, array $options = [])
             {
+                // a code the OAuth2 server refuses, e.g. one that was already used
+                if ('REJECTED_CODE' === ($options['code'] ?? null)) {
+                    throw new IdentityProviderException('invalid_grant', 400, []);
+                }
+
                 // hijack this method to just create a new AccessToken using the $options
                 return new AccessToken($options + ['access_token' => 'DUMMY_ACCESS_TOKEN']);
             }
@@ -162,6 +168,7 @@ class OAuth2PKCEClientTest extends TestCase
         $this->request->query->set('code', 'DUMMY_CODE');
         $accessToken = $client->getAccessToken();
         $this->assertSame($verifier, $accessToken->getValues()['code_verifier'] ?? null);
+        $this->assertFalse($this->session->has(OAuth2PKCEClient::VERIFIER_KEY));
     }
 
     public function testMissingAuthorizationCodeKeepsCodeVerifier()
@@ -182,5 +189,55 @@ class OAuth2PKCEClientTest extends TestCase
         }
 
         $this->assertSame($verifier, $this->session->get(OAuth2PKCEClient::VERIFIER_KEY));
+    }
+
+    public function testFailedTokenRequestRemovesCodeVerifier()
+    {
+        $client = new OAuth2PKCEClient(
+            $this->provider,
+            $this->requestStack
+        );
+
+        $queries = [];
+        parse_str(parse_url($client->redirect()->getTargetUrl(), PHP_URL_QUERY), $queries);
+
+        // a genuine callback (valid state) whose code the OAuth2 server refuses
+        $this->request->query->set('state', $queries['state']);
+        $this->request->query->set('code', 'REJECTED_CODE');
+        try {
+            $client->getAccessToken();
+            $this->fail('IdentityProviderException expected');
+        } catch (IdentityProviderException) {
+        }
+
+        // the flow is over: replaying the callback must not reach the OAuth2 server
+        $this->assertFalse($this->session->has(OAuth2PKCEClient::VERIFIER_KEY));
+        $this->expectException(\LogicException::class);
+        $client->getAccessToken();
+    }
+
+    public function testFailedTokenRequestKeepsCodeVerifierWhenStateless()
+    {
+        $client = new OAuth2PKCEClient(
+            $this->provider,
+            $this->requestStack
+        );
+        $client->setAsStateless();
+
+        $client->redirect();
+        $verifier = $this->session->get(OAuth2PKCEClient::VERIFIER_KEY);
+
+        // without state, a forged callback cannot be told from a genuine one
+        $this->request->query->set('code', 'REJECTED_CODE');
+        try {
+            $client->getAccessToken();
+            $this->fail('IdentityProviderException expected');
+        } catch (IdentityProviderException) {
+        }
+
+        // so it must not break the authorization flow in progress
+        $this->request->query->set('code', 'DUMMY_CODE');
+        $accessToken = $client->getAccessToken();
+        $this->assertSame($verifier, $accessToken->getValues()['code_verifier'] ?? null);
     }
 }

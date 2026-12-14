@@ -10,6 +10,9 @@
 
 namespace KnpU\OAuth2ClientBundle\Client;
 
+use KnpU\OAuth2ClientBundle\Exception\InvalidStateException;
+use KnpU\OAuth2ClientBundle\Exception\MissingAuthorizationCodeException;
+use League\OAuth2\Client\Provider\Exception\IdentityProviderException;
 use League\OAuth2\Client\Token\AccessToken;
 use League\OAuth2\Client\Token\AccessTokenInterface;
 use Symfony\Component\HttpFoundation\RedirectResponse;
@@ -47,15 +50,24 @@ class OAuth2PKCEClient extends OAuth2Client
      * Enhance the token exchange calls by OAuth2Client::getAccessToken() with
      * PKCE code verifier parameter.
      *
-     * The code verifier is removed from the session only after the token is fetched:
-     * a rejected callback (invalid state, missing code) must not break the
-     * authorization flow that is still in progress.
+     * The code verifier is removed from the session once it has been sent to
+     * the OAuth2 server. A rejected callback (invalid state, missing code) does
+     * not remove it, so it cannot break the authorization flow still in progress.
+     *
+     * If the token request itself fails, the verifier is removed too when the
+     * client checks "state": the callback was then a genuine one, its authorization
+     * code is spent, and replaying it must not reach the OAuth2 server again.
+     * A stateless client cannot tell a genuine callback from a forged one, so it
+     * keeps the verifier: a forged callback must not break the flow in progress.
      *
      * @see OAuth2Client::getAccessToken()
      *
      * @return AccessToken|AccessTokenInterface
      *
-     * @throws \LogicException When there is no code verifier found in the session
+     * @throws \LogicException                   When there is no code verifier found in the session
+     * @throws InvalidStateException
+     * @throws MissingAuthorizationCodeException
+     * @throws IdentityProviderException         If token cannot be fetched
      */
     public function getAccessToken(array $options = [])
     {
@@ -66,7 +78,20 @@ class OAuth2PKCEClient extends OAuth2Client
         }
 
         $pkce = ['code_verifier' => $session->get(static::VERIFIER_KEY)];
-        $accessToken = parent::getAccessToken($options + $pkce);
+
+        try {
+            $accessToken = parent::getAccessToken($options + $pkce);
+        } catch (InvalidStateException|MissingAuthorizationCodeException $e) {
+            // the callback was rejected before the token request: keep the verifier
+            throw $e;
+        } catch (\Throwable $e) {
+            if (!$this->isStateless()) {
+                $session->remove(static::VERIFIER_KEY);
+            }
+
+            throw $e;
+        }
+
         $session->remove(static::VERIFIER_KEY);
 
         return $accessToken;

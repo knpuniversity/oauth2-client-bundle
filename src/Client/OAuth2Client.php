@@ -105,10 +105,19 @@ class OAuth2Client implements OAuth2ClientInterface
             throw new MissingAuthorizationCodeException('No "code" parameter was found (usually this is a query parameter)!');
         }
 
-        return $this->provider->getAccessToken(
-            'authorization_code',
-            array_merge(['code' => $code], $options)
-        );
+        try {
+            return $this->provider->getAccessToken(
+                'authorization_code',
+                array_merge(['code' => $code], $options)
+            );
+        } finally {
+            // the callback passed the state check and its code was sent to the
+            // OAuth2 server: this authorization flow is over, whether the token
+            // request succeeded or not, so its state must not be accepted again
+            if (!$this->isStateless()) {
+                $this->getSession()->remove(self::OAUTH2_SESSION_STATE_KEY);
+            }
+        }
     }
 
     /**
