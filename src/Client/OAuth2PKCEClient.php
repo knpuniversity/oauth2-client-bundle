@@ -81,11 +81,12 @@ class OAuth2PKCEClient extends OAuth2Client
 
         try {
             $accessToken = parent::getAccessToken($options + $pkce);
-        } catch (InvalidStateException|MissingAuthorizationCodeException $e) {
-            // the callback was rejected before the token request: keep the verifier
-            throw $e;
         } catch (\Throwable $e) {
-            if (!$this->isStateless()) {
+            // OAuth2Client removes the state only once the code was sent to the
+            // OAuth2 server: if the state is still there, the callback was rejected
+            // before the token request (invalid state, missing code, malformed
+            // request...) and the flow in progress still needs the verifier
+            if (!$this->isStateless() && !$session->has(self::OAUTH2_SESSION_STATE_KEY)) {
                 $session->remove(static::VERIFIER_KEY);
             }
 

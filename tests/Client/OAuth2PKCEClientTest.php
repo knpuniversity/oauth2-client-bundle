@@ -216,6 +216,35 @@ class OAuth2PKCEClientTest extends TestCase
         $client->getAccessToken();
     }
 
+    public function testMalformedCallbackKeepsCodeVerifier()
+    {
+        $client = new OAuth2PKCEClient(
+            $this->provider,
+            $this->requestStack
+        );
+
+        $queries = [];
+        parse_str(parse_url($client->redirect()->getTargetUrl(), PHP_URL_QUERY), $queries);
+        $verifier = $this->session->get(OAuth2PKCEClient::VERIFIER_KEY);
+
+        // e.g. ?state[]=bogus&code=x: reading "state" fails before the state check
+        $this->request->query->set('state', ['bogus']);
+        $this->request->query->set('code', 'BOGUS_CODE');
+        $exception = null;
+        try {
+            $client->getAccessToken();
+        } catch (\Exception $e) {
+            $exception = $e;
+        }
+        $this->assertNotNull($exception, 'The malformed callback must be rejected');
+
+        // the valid callback still completes the authorization flow
+        $this->request->query->set('state', $queries['state']);
+        $this->request->query->set('code', 'DUMMY_CODE');
+        $accessToken = $client->getAccessToken();
+        $this->assertSame($verifier, $accessToken->getValues()['code_verifier'] ?? null);
+    }
+
     public function testFailedTokenRequestKeepsCodeVerifierWhenStateless()
     {
         $client = new OAuth2PKCEClient(
