@@ -14,6 +14,7 @@ use KnpU\OAuth2ClientBundle\Client\OAuth2Client;
 use KnpU\OAuth2ClientBundle\Exception\InvalidStateException;
 use KnpU\OAuth2ClientBundle\Exception\MissingAuthorizationCodeException;
 use League\OAuth2\Client\Provider\AbstractProvider;
+use League\OAuth2\Client\Provider\Exception\IdentityProviderException;
 use League\OAuth2\Client\Provider\FacebookUser;
 use League\OAuth2\Client\Token\AccessToken;
 use Symfony\Component\HttpFoundation\RedirectResponse;
@@ -138,6 +139,70 @@ class OAuth2ClientTest extends TestCase
             $this->requestStack
         );
         $this->assertSame($expectedToken, $client->getAccessToken());
+    }
+
+    public function testGetAccessTokenRemovesState()
+    {
+        $this->request->query->set('state', 'THE_STATE');
+        $this->request->query->set('code', 'CODE_ABC');
+
+        $this->session->set(OAuth2Client::OAUTH2_SESSION_STATE_KEY, 'THE_STATE');
+
+        $this->provider->method('getAccessToken')
+            ->willReturn(new AccessToken(['access_token' => 'foo']));
+
+        $client = new OAuth2Client(
+            $this->provider,
+            $this->requestStack
+        );
+        $client->getAccessToken();
+
+        // the state is used only once
+        $this->assertFalse($this->session->has(OAuth2Client::OAUTH2_SESSION_STATE_KEY));
+        $this->expectException(InvalidStateException::class);
+        $client->getAccessToken();
+    }
+
+    public function testGetAccessTokenRemovesStateWhenTokenRequestFails()
+    {
+        $this->request->query->set('state', 'THE_STATE');
+        $this->request->query->set('code', 'CODE_ABC');
+
+        $this->session->set(OAuth2Client::OAUTH2_SESSION_STATE_KEY, 'THE_STATE');
+
+        $this->provider->method('getAccessToken')
+            ->willThrowException(new IdentityProviderException('invalid_grant', 400, []));
+
+        $client = new OAuth2Client(
+            $this->provider,
+            $this->requestStack
+        );
+        try {
+            $client->getAccessToken();
+            $this->fail('IdentityProviderException expected');
+        } catch (IdentityProviderException) {
+        }
+
+        $this->assertFalse($this->session->has(OAuth2Client::OAUTH2_SESSION_STATE_KEY));
+    }
+
+    public function testGetAccessTokenKeepsStateWhenCallbackIsRejected()
+    {
+        $this->request->query->set('state', 'THE_STATE');
+
+        $this->session->set(OAuth2Client::OAUTH2_SESSION_STATE_KEY, 'THE_STATE');
+
+        $client = new OAuth2Client(
+            $this->provider,
+            $this->requestStack
+        );
+        try {
+            $client->getAccessToken();
+            $this->fail('MissingAuthorizationCodeException expected');
+        } catch (MissingAuthorizationCodeException) {
+        }
+
+        $this->assertSame('THE_STATE', $this->session->get(OAuth2Client::OAUTH2_SESSION_STATE_KEY));
     }
 
     public function testGetAccessTokenWithOptions()
